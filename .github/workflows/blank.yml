@@ -1,0 +1,102 @@
+name: Fetch Rosetta 2 PKG
+
+on:
+  workflow_dispatch:
+
+# Give the workflow permission to create/update releases
+permissions:
+  contents: write
+
+jobs:
+  get-rosetta-pkg:
+    runs-on: macos-latest
+
+    steps:
+      - name: Create artifacts directory
+        run: mkdir -p "${{ github.workspace }}/rosetta-artifacts"
+
+      - name: Fetch Rosetta PKG and log everything
+        id: fetch
+        working-directory: ${{ github.workspace }}/rosetta-artifacts
+        run: |
+          LOGFILE="fetch-rosetta.log"
+
+          # Redirect ALL output (stdout + stderr) to the log file AND the console
+          exec > >(tee -a "$LOGFILE") 2>&1
+
+          echo "### Starting Rosetta PKG retrieval ###"
+          date
+          sw_vers
+          uname -a
+
+          # Check Rosetta presence
+          if [ -f /Library/Apple/usr/libexec/oah/runtime ]; then
+            echo "⚠️  Rosetta runtime is already installed. Download may not be available."
+          else
+            echo "✅ Rosetta is NOT installed – we can try to download the package."
+          fi
+
+          # List everything that softwareupdate offers
+          echo
+          echo "Available software updates:"
+          softwareupdate --list 2>&1 || true
+
+          # Try to find the Rosetta update label
+          LABEL=$(softwareupdate --list 2>&1 | grep -i "Rosetta" | head -1 | awk -F'*' '{print $1}' | awk '{print $NF}' || true)
+          if [ -z "$LABEL" ]; then
+            LABEL=$(softwareupdate --list 2>&1 | grep -i "Rosetta" | head -1 | awk '{print $NF}' || true)
+          fi
+          if [ -z "$LABEL" ]; then
+            LABEL="RosettaUpdateAuto"   # fallback
+          fi
+          echo "Using label: $LABEL"
+
+          # Download (but do NOT install) the update
+          echo
+          echo "Downloading $LABEL ..."
+          sudo softwareupdate --download "$LABEL" --agree-to-license || {
+            echo "First download attempt failed. Trying alternative label..."
+            ALT_LABEL=$(softwareupdate --list 2>&1 | grep -i "Rosetta" | head -1 | awk '{print $NF}')
+            if [ -n "$ALT_LABEL" ] && [ "$ALT_LABEL" != "$LABEL" ]; then
+              sudo softwareupdate --download "$ALT_LABEL" --agree-to-license || echo "Alternative also failed."
+            else
+              echo "No alternative label found."
+            fi
+          }
+
+          # Locate the downloaded .pkg
+          PKG_PATH=$(find /Library/Updates -name "*.pkg" -type f 2>/dev/null | head -1)
+          if [ -z "$PKG_PATH" ]; then
+            PKG_PATH=$(sudo find / -name "*Rosetta*.pkg" -type f 2>/dev/null | head -1)
+          fi
+
+          if [ -n "$PKG_PATH" ]; then
+            echo "Found Rosetta PKG at: $PKG_PATH"
+            cp "$PKG_PATH" ./Rosetta2.pkg
+            echo "Copied to workspace."
+            ls -lh ./Rosetta2.pkg
+          else
+            echo "::error::Could not find Rosetta PKG file."
+            echo "Rosetta may already be installed and is not listed as a separate download."
+            exit 1
+          fi
+
+          echo "### Fetch complete ###"
+        shell: bash
+
+      - name: Upload PKG and log to release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: rosetta2-pkg
+          name: "Rosetta 2 Installer Package"
+          body: |
+            Rosetta 2 `.pkg` installer downloaded from Apple’s software update servers.
+
+            - File: `Rosetta2.pkg`
+            - Log: `fetch-rosetta.log`
+          overwrite: true          # replaces existing assets with the same names
+          files: |
+            ${{ github.workspace }}/rosetta-artifacts/Rosetta2.pkg
+            ${{ github.workspace }}/rosetta-artifacts/fetch-rosetta.log
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
